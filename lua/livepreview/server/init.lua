@@ -121,7 +121,11 @@ function Server:routes(path)
 	local file_path = vim.fs.normalize(vim.fs.joinpath(root, path))
 	-- normalize() resolves "..", so this refuses paths that would escape the root
 	if get_relative_path(file_path, root) then
-		return file_path
+		local real_root = uv.fs_realpath(root)
+		local real_path = uv.fs_realpath(file_path)
+		if real_root and real_path and (real_path == real_root or get_relative_path(real_path, real_root)) then
+			return file_path
+		end
 	end
 end
 
