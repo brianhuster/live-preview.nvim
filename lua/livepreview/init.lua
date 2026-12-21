@@ -26,10 +26,25 @@ function M.is_running()
 end
 
 --- Start live-preview server
----@param filepath string: path to the file
+---@param filepath string: path to the file or folder
 ---@param port number: port to run the server on
 ---@return boolean?
 function M.start(filepath, port)
+	if not config.config.dynamic_root then
+		local root = vim.uv.fs_realpath(vim.uv.cwd())
+		local target = vim.uv.fs_realpath(filepath)
+		local lexical_root = vim.fs.normalize(vim.uv.cwd())
+		local lexical_target = vim.fs.normalize(vim.fn.fnamemodify(filepath, ":p")):gsub("/$", "")
+		if
+			not root
+			or not target
+			or (target ~= root and not utils.get_relative_path(target, root))
+			or (lexical_target ~= lexical_root and not utils.get_relative_path(lexical_target, lexical_root))
+		then
+			vim.notify("live-preview.nvim: path is outside the preview root", vim.log.levels.ERROR)
+			return false
+		end
+	end
 	local processes = utils.processes_listening_on_port(port)
 	if #processes > 0 then
 		for _, process in ipairs(processes) do
@@ -52,7 +67,9 @@ function M.start(filepath, port)
 	end
 	M.close()
 
-	M.serverObj = server.Server:new(config.config.dynamic_root and vim.fs.dirname(filepath) or nil)
+	-- With dynamic_root, a folder is served from itself rather than from its parent
+	local dynamic_root = vim.fn.isdirectory(filepath) == 1 and filepath or vim.fs.dirname(filepath)
+	M.serverObj = server.Server:new(config.config.dynamic_root and dynamic_root or nil)
 	local function onTextChanged(client)
 		local bufname = vim.api.nvim_buf_get_name(0)
 		if not utils.supported_filetype(bufname) or utils.supported_filetype(bufname) == "html" then
@@ -66,21 +83,24 @@ function M.start(filepath, port)
 		server.websocket.send_json(client, message)
 	end
 
-	M.serverObj:start(config.config.address, port, {
-		on_events = utils.supported_filetype(filepath) == "html" and {
-			---@param client uv_tcp_t
-			---@param data {filename: string, event: FsEvent}
-			LivePreviewDirChanged = function(client, data)
-				if not vim.regex([[\.\(html\|css\|js\)$]]):match_str(data.filename) then
-					return
-				end
+	local events = {
+		---@param client uv_tcp_t
+		---@param data {filename: string, event: FsEvent}
+		LivePreviewDirChanged = function(client, data)
+			if not vim.regex([[\.\(html\|css\|js\)$]]):match_str(data.filename) then
+				return
+			end
 
-				server.websocket.send_json(client, { type = "reload" })
-			end,
-		} or {
-			TextChanged = vim.schedule_wrap(onTextChanged),
-			TextChangedI = vim.schedule_wrap(onTextChanged),
-		},
+			server.websocket.send_json(client, { type = "reload" })
+		end,
+		TextChanged = vim.schedule_wrap(onTextChanged),
+		TextChangedI = vim.schedule_wrap(onTextChanged),
+	}
+	if utils.supported_filetype(filepath) ~= "html" and vim.fn.isdirectory(filepath) ~= 1 then
+		events.LivePreviewDirChanged = nil
+	end
+	M.serverObj:start(config.config.address, port, {
+		on_events = events,
 	})
 
 	return true
@@ -134,7 +154,7 @@ function M.help()
 	end
 	print("live-preview.nvim commands:")
 	print_help(
-		[[  :%s start [filepath] - Start live-preview server and open browser. If no filepath is given, preview the current buffer.]]
+		[[  :%s start [filepath] - Start live-preview server and open browser. filepath can be a file or a folder. If no filepath is given, preview the current buffer, or the folder shown in a folder view (oil.nvim, netrw).]]
 	)
 	print_help([[  :%s close - Stop live-preview server]])
 	print_help([[  :%s pick - Select a file to preview (using a picker like telescope.nvim, fzf-lua or mini.pick)]])

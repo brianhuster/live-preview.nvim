@@ -99,7 +99,9 @@ end
 
 ---Close the watcher and all its children.
 function Watcher:close()
-	self.watcher:close()
+	if self.watcher and not self.watcher:is_closing() then
+		self.watcher:close()
+	end
 	for _, child in ipairs(self.children) do
 		child:close()
 	end
