@@ -27,6 +27,7 @@ local uv = vim.uv
 local need_scroll = false
 local filepath = ""
 M.connecting_clients = {}
+M.client_paths = {}
 local cursor_line
 local operating_system = uv.os_uname().sysname
 
@@ -64,6 +65,7 @@ end
 --- Drop a client from the broadcast list and close its socket
 --- @param client uv_tcp_t: client connection
 function M.forget_client(client)
+	M.client_paths[client] = nil
 	for i, c in ipairs(M.connecting_clients) do
 		if c == client then
 			table.remove(M.connecting_clients, i)
@@ -117,6 +119,36 @@ function Server:routes(path)
 	else
 		return vim.fs.joinpath(self.webroot, path)
 	end
+end
+
+-- Only send a buffer whose current real path is the client's currently allowed route.
+function Server:send_buffer(client, buf, dirty_only)
+	local requested = M.client_paths[client]
+	if not requested or client:is_closing() or not api.nvim_buf_is_loaded(buf) then
+		return false
+	end
+	local path = self:routes(requested.url)
+	local real = path and uv.fs_realpath(path)
+	local root = uv.fs_realpath(self.webroot)
+	local name = api.nvim_buf_get_name(buf)
+	local filetype = supported_filetype(name)
+	if
+		not real
+		or not root
+		or not require("livepreview.utils").get_relative_path(real, root)
+		or uv.fs_realpath(name) ~= real
+		or not filetype
+		or filetype == "html"
+		or (dirty_only and not vim.bo[buf].modified)
+	then
+		return false
+	end
+	websocket.send_json(client, {
+		type = "update",
+		filepath = requested.url,
+		content = table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), "\n"),
+	})
+	return true
 end
 
 --- Watch a directory for changes and trigger an event
@@ -189,9 +221,9 @@ function Server:start(ip, port, opts)
 				api.nvim_create_autocmd(k, {
 					pattern = "*",
 					group = "LivePreview",
-					callback = function()
+					callback = function(param)
 						for _, client in ipairs(M.connecting_clients) do
-							v(client)
+							v(client, param.buf)
 						end
 					end,
 				})
@@ -223,6 +255,21 @@ function Server:start(ip, port, opts)
 					-- handler.request returns nil only after a WebSocket
 					-- upgrade, and broadcasts must reach nothing else.
 					table.insert(M.connecting_clients, client)
+					local encoded_path = request:match("GET /%?path=([^%s&]+)")
+					if encoded_path then
+						local requested = vim.uri_decode(encoded_path)
+						local resolved = self:routes(requested)
+						if resolved then
+							M.client_paths[client] = { path = resolved, url = requested }
+							vim.schedule(function()
+								for _, buf in ipairs(api.nvim_list_bufs()) do
+									if self:send_buffer(client, buf, true) then
+										break
+									end
+								end
+							end)
+						end
+					end
 					-- Reads were stopped once the upgrade request was buffered,
 					-- so a closed tab would go unnoticed. Clients never send
 					-- frames upstream, so any read event means it is over.
