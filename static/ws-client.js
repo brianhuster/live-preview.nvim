@@ -14,7 +14,7 @@ function getWebSocketUrl() {
 	const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
 	const hostname = window.location.hostname;
 	const port = window.location.port ? `:${window.location.port}` : "";
-	return `${protocol}//${hostname}${port}`;
+	return `${protocol}//${hostname}${port}/?path=${encodeURIComponent(decodeURIComponent(window.location.pathname))}`;
 }
 
 /**
@@ -151,6 +151,7 @@ function connectWebSocket() {
 			let { filepath, content } = message;
 			if (isRightPath(filepath)) {
 				updatedSinceReconnect = true;
+				sourceEtag = null;
 				renderContent(content);
 			}
 		} else if (message.type === "scroll") {
