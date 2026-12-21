@@ -30,6 +30,21 @@ end
 ---@param port number: port to run the server on
 ---@return boolean?
 function M.start(filepath, port)
+	if not config.config.dynamic_root then
+		local root = vim.uv.fs_realpath(vim.uv.cwd())
+		local target = vim.uv.fs_realpath(filepath)
+		local lexical_root = vim.fs.normalize(vim.uv.cwd())
+		local lexical_target = vim.fs.normalize(vim.fn.fnamemodify(filepath, ":p")):gsub("/$", "")
+		if
+			not root
+			or not target
+			or (target ~= root and not utils.get_relative_path(target, root))
+			or (lexical_target ~= lexical_root and not utils.get_relative_path(lexical_target, lexical_root))
+		then
+			vim.notify("live-preview.nvim: path is outside the preview root", vim.log.levels.ERROR)
+			return false
+		end
+	end
 	local processes = utils.processes_listening_on_port(port)
 	if #processes > 0 then
 		for _, process in ipairs(processes) do
@@ -68,21 +83,24 @@ function M.start(filepath, port)
 		server.websocket.send_json(client, message)
 	end
 
-	M.serverObj:start(config.config.address, port, {
-		on_events = utils.supported_filetype(filepath) == "html" and {
-			---@param client uv_tcp_t
-			---@param data {filename: string, event: FsEvent}
-			LivePreviewDirChanged = function(client, data)
-				if not vim.regex([[\.\(html\|css\|js\)$]]):match_str(data.filename) then
-					return
-				end
+	local events = {
+		---@param client uv_tcp_t
+		---@param data {filename: string, event: FsEvent}
+		LivePreviewDirChanged = function(client, data)
+			if not vim.regex([[\.\(html\|css\|js\)$]]):match_str(data.filename) then
+				return
+			end
 
-				server.websocket.send_json(client, { type = "reload" })
-			end,
-		} or {
-			TextChanged = vim.schedule_wrap(onTextChanged),
-			TextChangedI = vim.schedule_wrap(onTextChanged),
-		},
+			server.websocket.send_json(client, { type = "reload" })
+		end,
+		TextChanged = vim.schedule_wrap(onTextChanged),
+		TextChangedI = vim.schedule_wrap(onTextChanged),
+	}
+	if utils.supported_filetype(filepath) ~= "html" and vim.fn.isdirectory(filepath) ~= 1 then
+		events.LivePreviewDirChanged = nil
+	end
+	M.serverObj:start(config.config.address, port, {
+		on_events = events,
 	})
 
 	return true

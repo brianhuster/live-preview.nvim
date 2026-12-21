@@ -159,7 +159,7 @@ function Server:watch_dir()
 	end
 
 	if operating_system == "Windows" or operating_system == "Darwin" then
-		watch(self.webroot, true)
+		self._native_watcher = watch(self.webroot, true)
 	else
 		local watcherObj = fswatch.Watcher:new(self.webroot)
 		watcherObj:start(function(filename, events)
@@ -229,7 +229,9 @@ function Server:start(ip, port, opts)
 					if not file_path then
 						handler.send_http_response(client, "404 Not Found", "text/plain", "404 Not Found")
 					elseif stat and stat.type == "directory" then
-						handler.serve_dir(client, file_path, path, if_none_match, accept)
+						handler.serve_dir(client, file_path, path, if_none_match, accept, req_info.query, function(name)
+							return self:routes(path .. (path:sub(-1) == "/" and "" or "/") .. name)
+						end)
 					else
 						handler.serve_file(client, file_path, if_none_match, accept)
 					end
@@ -271,6 +273,10 @@ function Server:stop(callback)
 		self._watcher:close()
 	end
 	self._watcher = nil
+	if self._native_watcher then
+		self._native_watcher:close()
+		self._native_watcher = nil
+	end
 	api.nvim_del_augroup_by_name("LivePreview")
 end
 

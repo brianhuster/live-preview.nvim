@@ -54,6 +54,10 @@ async function connectWebSocket() {
 		const message = JSON.parse(event.data);
 
 		if (message.type === "reload") {
+			// A folder can also have Markdown, AsciiDoc or SVG tabs with unsaved edits.
+			if (typeof livepreview_render !== "undefined" || window.location.pathname.endsWith(".svg")) {
+				return;
+			}
 			console.log("Reload message received");
 			if (livepreview_reload === 0) {
 				livepreview_reload = 1;

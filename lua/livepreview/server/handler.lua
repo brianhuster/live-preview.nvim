@@ -60,14 +60,17 @@ end
 --- If the request is a websocket upgrade request, it will call websocket handshake
 --- Otherwise, if it is a GET request, return the path from it
 ---@param request string: HTTP request
----@return {path: string, if_none_match: string, accept: string} | nil : path to the file and If-None-Match header
+---@return {path: string, if_none_match: string, accept: string, query: string} | nil : path to the file and If-None-Match header
 function M.request(client, request)
 	if request:match("Upgrade: websocket") then
 		websocket.handshake(client, request)
 		return
 	end
-	local path = request:match("GET ([^%s]+) HTTP/1.1")
-	local path_decoded = path and vim.uri_decode(path) or "/"
+	-- The query string is not part of the file path. Split before decoding,
+	-- so that an encoded "?" (%3F) stays in the file name
+	local target = request:match("GET ([^%s]+) HTTP/1.1") or "/"
+	local path, query = target:match("^([^?]*)%??(.*)$")
+	local path_decoded = path ~= "" and vim.uri_decode(path) or "/"
 
 	local if_none_match = request:match("If%-None%-Match: ([^\r\n]+)")
 	local accept = request:match("Accept: ([^\r\n]+)") or ""
@@ -76,6 +79,7 @@ function M.request(client, request)
 		path = path_decoded,
 		if_none_match = if_none_match,
 		accept = accept,
+		query = query,
 	}
 end
 
@@ -164,25 +168,32 @@ end
 --- @param url_path string: path of the directory in the request
 --- @param if_none_match string|nil: If-None-Match header value
 --- @param accept string|nil: Accept header value
-function M.serve_dir(client, dir_path, url_path, if_none_match, accept)
+--- @param query string|nil: original query string
+--- @param resolve function: resolve a directory entry within the server root
+function M.serve_dir(client, dir_path, url_path, if_none_match, accept, query, resolve)
 	-- Without the trailing slash, relative links in the page would resolve
 	-- against the parent directory
 	if url_path:sub(-1) ~= "/" then
 		M.send_http_response(client, "302 Found", "text/plain", "", {
-			["Location"] = vim.uri_encode(url_path .. "/"),
+			["Location"] = vim.uri_encode(url_path .. "/") .. (query and query ~= "" and "?" .. query or ""),
 		})
 		return
 	end
 
 	local index = vim.fs.joinpath(dir_path, "index.html")
 	if vim.uv.fs_stat(index) then
-		M.serve_file(client, index, if_none_match, accept)
+		local safe_index = resolve and resolve("index.html")
+		if safe_index then
+			M.serve_file(client, safe_index, if_none_match, accept)
+		else
+			M.send_http_response(client, "404 Not Found", "text/plain", "404 Not Found")
+		end
 		return
 	end
 
 	local entries = {}
 	for name, type in vim.fs.dir(dir_path) do
-		if name:sub(1, 1) ~= "." then
+		if name:sub(1, 1) ~= "." and (type ~= "link" or not resolve or resolve(name)) then
 			-- Follow symlinks, so that linked directories are listed as directories
 			if type == "link" then
 				local stat = vim.uv.fs_stat(vim.fs.joinpath(dir_path, name))
